@@ -121,6 +121,16 @@
   "date": "2026-12-25"
  },
  {
+  "title": "【博路威·电池一周播报】中创新航30万吨磷酸铁锂项目开工；海博思创斩获德国7GWh储能订单；广东东岛创业板IPO获受理，拟募资17.70亿元...",
+  "heat": 1,
+  "category": "项目动态",
+  "sources": [
+   "广东电池"
+  ],
+  "summary": "海博思创斩获德国7GWh储能订单......。广东东岛创业板IPO获受理，拟募资17.70亿元...广东电池。",
+  "date": "2026-12-25"
+ },
+ {
   "title": "远景首个自建790Ah储能电站成功并网，全栈能力再获验证！",
   "heat": 1,
   "category": "项目动态",
@@ -257,7 +267,7 @@
   "sources": [
    "北极星储能网"
   ],
-  "summary": "\"+\"Trace\".concat(\"ID\")+\":\"+traceid+\"。",
+  "summary": "",
   "date": "2026-12-21"
  },
  {
@@ -706,6 +716,26 @@
   "category": "企业动态",
   "sources": [
    "中国储能网"
+  ],
+  "summary": "",
+  "date": "2026-12-25"
+ },
+ {
+  "title": "从出口成品到就地造，中企东南亚锂电配套跑起来了",
+  "heat": 1,
+  "category": "海外市场",
+  "sources": [
+   "电池中国"
+  ],
+  "summary": "",
+  "date": "2026-12-25"
+ },
+ {
+  "title": "南开大学张凯、刘俊祥 JACS：局部超锂化纳米畴抑制富锂锰基正极电压衰减",
+  "heat": 1,
+  "category": "企业动态",
+  "sources": [
+   "科学电池网"
   ],
   "summary": "",
   "date": "2026-12-25"
@@ -1462,36 +1492,6 @@
  },
  {
   "title": "车子还在电池不行了，第一代新能源该向何处去？",
-  "heat": 1,
-  "category": "企业动态",
-  "sources": [
-   "OFweek 锂电网"
-  ],
-  "summary": "",
-  "date": "2026-12-15"
- },
- {
-  "title": "Visteon的无线BMS设计，24个模组只走一条2.4GHz链路，节点没有壳",
-  "heat": 1,
-  "category": "企业动态",
-  "sources": [
-   "OFweek 锂电网"
-  ],
-  "summary": "",
-  "date": "2026-12-15"
- },
- {
-  "title": "为什么车企要死磕无线BMS ？Stellantis的方案解析",
-  "heat": 1,
-  "category": "政策标准",
-  "sources": [
-   "OFweek 锂电网"
-  ],
-  "summary": "",
-  "date": "2026-12-15"
- },
- {
-  "title": "无线BMS系统CMU、BMU与BPCM，省掉线束，省不掉的是电源和安全",
   "heat": 1,
   "category": "企业动态",
   "sources": [
