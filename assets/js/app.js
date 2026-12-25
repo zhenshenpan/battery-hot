@@ -368,9 +368,82 @@
     </div>`;
   }
 
+  /* ---------- 往期日报：收起/展开 + 按年月、日期筛选 ---------- */
+  const ARCH_DAYS = (D.archive || []).filter((x) => x.type === "day");
+  const ARCH_PREVIEW = 6;
+  let archOpen = false;
+  let archMonth = "all";
+  let archDate = "";
+  let archTip = "";
+
+  function archMonthsOf(days) {
+    const m = new Map();
+    days.forEach((d) => {
+      const k = d.key.slice(0, 7);
+      m.set(k, (m.get(k) || 0) + 1);
+    });
+    return Array.from(m.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  }
+
+  function archDaysHTML() {
+    const months = archMonthsOf(ARCH_DAYS);
+    let list = ARCH_DAYS;
+    if (archMonth !== "all") list = list.filter((x) => x.key.slice(0, 7) === archMonth);
+    if (archDate) list = list.filter((x) => x.key === archDate);
+    const shown = archOpen ? list : list.slice(0, ARCH_PREVIEW);
+    const filtered = archMonth !== "all" || !!archDate;
+    const minKey = ARCH_DAYS.length ? ARCH_DAYS[ARCH_DAYS.length - 1].key : "";
+    const maxKey = ARCH_DAYS.length ? ARCH_DAYS[0].key : "";
+    return `<div class="panel arch-group arch-days" id="archDays">
+      <div class="arch-head">
+        <h4>往期日报 <span class="arch-count">${ARCH_DAYS.length}</span></h4>
+        ${
+          ARCH_DAYS.length > ARCH_PREVIEW
+            ? `<button class="arch-toggle" type="button" aria-expanded="${archOpen}">${archOpen ? "收起 ▴" : `展开全部 ${ARCH_DAYS.length} 篇 ▾`}</button>`
+            : ""
+        }
+      </div>
+      <div class="arch-filter">
+        <select class="arch-month" aria-label="按年月筛选">
+          <option value="all"${archMonth === "all" ? " selected" : ""}>全部年月</option>
+          ${months
+            .map(
+              ([k, n]) =>
+                `<option value="${esc(k)}"${archMonth === k ? " selected" : ""}>${esc(k.slice(0, 4))}年${Number(k.slice(5, 7))}月（${n}篇）</option>`
+            )
+            .join("")}
+        </select>
+        <input class="arch-date" type="date" value="${esc(archDate)}" min="${esc(minKey)}" max="${esc(maxKey)}" aria-label="按具体日期筛选" />
+      </div>
+      ${
+        filtered
+          ? `<div class="arch-filter-note">筛选到 ${list.length} 篇${archDate ? " · " + esc(archDate) : ""}${archDate ? ' <button class="arch-clear" type="button">清除筛选</button>' : ""}</div>`
+          : ""
+      }
+      <div class="arch-list">${
+        shown.length
+          ? shown
+              .map(
+                (x) =>
+                  `<button class="arch-item${x.key === currentKey ? " is-active" : ""}" type="button" data-key="${esc(x.key)}">
+                    <span class="arch-label">${esc(x.label)}</span>
+                  </button>`
+              )
+              .join("")
+          : `<p class="arch-none">这个条件下没有匹配的日报。</p>`
+      }</div>
+      ${!archOpen && list.length > ARCH_PREVIEW ? `<button class="arch-more" type="button">展开剩余 ${list.length - ARCH_PREVIEW} 篇 ▾</button>` : ""}
+      ${archTip ? `<p class="arch-tip">${esc(archTip)}</p>` : ""}
+    </div>`;
+  }
+
+  function renderArchDays() {
+    const el = $("#archDays");
+    if (el) el.outerHTML = archDaysHTML();
+  }
+
   function renderRail() {
     const a = D.archive || [];
-    const days = a.filter((x) => x.type === "day");
     const months = a.filter((x) => x.type === "month");
     const years = a.filter((x) => x.type === "year");
     $("#archiveRail").innerHTML = `
@@ -378,7 +451,7 @@
         <h4>期次导航</h4>
         <p class="note">日报每天一期；月报、年报由历史快照自动汇总，可以回看整段时间里反复出现的主线。</p>
       </div>
-      ${archGroup("往期日报", days)}
+      ${archDaysHTML()}
       ${archGroup("月度汇总", months)}
       ${archGroup("年度汇总", years)}
     `;
@@ -405,23 +478,71 @@
   renderRail();
   renderDaily(TODAY_VIEW, D.date);
 
-  $("#archiveRail").addEventListener("click", (e) => {
-    const btn = e.target.closest(".arch-item");
-    if (!btn || btn.dataset.key === currentKey) return;
-    const key = btn.dataset.key;
-    btn.classList.add("is-loading");
+  function openArchive(key, btn) {
+    if (!key || key === currentKey) return;
+    archTip = "";
+    if (btn) btn.classList.add("is-loading");
     loadArchive(key)
       .then((obj) => {
-        btn.classList.remove("is-loading");
+        if (btn) btn.classList.remove("is-loading");
         renderDaily(obj, key);
       })
       .catch(() => {
-        btn.classList.remove("is-loading");
-        btn.classList.add("is-error");
-        const tip = $(".arch-intro .note");
-        if (tip) tip.textContent = "该期数据读取失败，可能尚未生成该期文件，可先看最新一期。";
+        if (btn) {
+          btn.classList.remove("is-loading");
+          btn.classList.add("is-error");
+        }
+        archTip = "该期数据读取失败，可能尚未生成该期文件，可先看最新一期。";
+        renderArchDays();
       });
+  }
+
+  $("#archiveRail").addEventListener("click", (e) => {
+    if (e.target.closest(".arch-toggle") || e.target.closest(".arch-more")) {
+      archOpen = !archOpen;
+      renderArchDays();
+      return;
+    }
+    if (e.target.closest(".arch-clear")) {
+      archMonth = "all";
+      archDate = "";
+      archTip = "";
+      renderArchDays();
+      return;
+    }
+    const btn = e.target.closest(".arch-item");
+    if (btn) openArchive(btn.dataset.key, btn);
   });
+
+  $("#archiveRail").addEventListener("change", (e) => {
+    if (e.target.classList.contains("arch-month")) {
+      archMonth = e.target.value || "all";
+      archDate = "";
+      archTip = "";
+      renderArchDays();
+      return;
+    }
+    if (e.target.classList.contains("arch-date")) {
+      const v = e.target.value || "";
+      archTip = "";
+      if (!v) {
+        archDate = "";
+        archMonth = "all";
+        renderArchDays();
+        return;
+      }
+      if (!ARCH_DAYS.some((x) => x.key === v)) {
+        archTip = "这一天没有日报，换一天试试。";
+        renderArchDays();
+        return;
+      }
+      archDate = v;
+      archMonth = v.slice(0, 7);
+      renderArchDays();
+      openArchive(v, $(".arch-item[data-key=\"" + v + "\"]"));
+    }
+  });
+
   $("#dailyBody").addEventListener("click", (e) => {
     if (e.target.closest(".dt-back")) renderDaily(TODAY_VIEW, D.date);
   });
