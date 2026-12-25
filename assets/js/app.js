@@ -89,6 +89,7 @@
       sources: item.sources || [],
       why: item.why || "",
       score: item.score,
+      basis: item.basis || "",
       importance: item.importance || "",
       caveats: item.caveats || [],
     };
@@ -142,11 +143,13 @@
     const src = (p.sources || [])
       .map((s) => `<span class="src">${badge(s.name)}${esc(s.name)}</span>`)
       .join("");
+    const hasScore = typeof p.score === "number";
     return `<article class="feature" data-id="${esc(p.id)}">
       <div class="feature-main">
         <div class="feature-badge">${esc(p.kicker || "精选")}</div>
         <h2>${esc(p.title)}</h2>
         <p class="feature-sum">${esc(p.summary)}</p>
+        ${hasScore ? `<p class="feature-why ai-basis"><b>评分依据</b>　${esc(p.basis || p.importance || "由 AI 按行业重要程度、信息量给出")}</p>` : ""}
         <p class="feature-why"><b>多源情况</b>　${esc(p.why)}</p>
         <div class="meta-row">
           ${(p.tags || []).map((t) => `<span class="chip tag">#${esc(t)}</span>`).join("")}
@@ -155,10 +158,18 @@
         </div>
       </div>
       <div class="feature-side">
-        <div class="heat-block">
+        ${
+          hasScore
+            ? `<div class="heat-block">
+          <span class="heat-label">AI 评分 · 满分 100</span>
+          <span class="heat-num score-num">${esc(p.score)}<small>分</small></span>
+          <span class="heat-sub">行业重要程度 45 + 信息量 45 + 信源 10</span>
+        </div>`
+            : `<div class="heat-block">
           <span class="heat-label">独立信源报道数</span>
           <span class="heat-num">${esc(p.heat)}<small>源</small></span>
-        </div>
+        </div>`
+        }
         ${spark(p.id + p.title)}
         <div class="side-meta">
           <span>信源 <em>${esc((p.sources || []).map((s) => s.name).join(" / "))}</em></span>
@@ -225,6 +236,101 @@
     })
     .join("");
 
+  /* ---------- 时间线：今天抓到的全部消息，按原文发布时间倒序 ---------- */
+  const TL = window.BATTERY_TIMELINE || { updated: "", items: [] };
+  const TL_ITEMS = (TL.items || []).slice().sort((a, b) => ((a.t || "") < (b.t || "") ? 1 : -1));
+  const TL_MAP = {};
+  TL_ITEMS.forEach((x) => (TL_MAP[x.id] = x));
+  const TL_WD = "日一二三四五六";
+  const TL_PAGE = 4;
+  let tlPages = 0;
+  let tlGroups = [];
+
+  function tlToItem(x) {
+    return {
+      id: x.id, title: x.title, kicker: x.cat || "动态", summary: "", points: [],
+      heat: x.heat || 1, time: (x.t || "").slice(5), tags: x.cat ? [x.cat] : [],
+      sources: (x.srcs || []).map(([name, url]) => ({ name, url })), score: x.score,
+    };
+  }
+
+  function tlItemHTML(x) {
+    const time = (x.t || "").slice(11, 16);
+    const srcs = (x.srcs || [])
+      .map(([n, u]) => `<a class="tl-src" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`)
+      .join("");
+    const score = typeof x.score === "number"
+      ? `<span class="tl-score ${x.score >= 75 ? "is-high" : x.score >= 55 ? "is-mid" : "is-low"}">AI ${x.score}</span>`
+      : "";
+    return `<article class="tl-item" data-id="${esc(x.id)}">
+      <div class="tl-time">${esc(time || "·")}</div>
+      <div class="tl-body">
+        <h3 class="tl-title">${esc(x.title)}</h3>
+        <div class="tl-meta">
+          <span class="tl-cat">${esc(x.cat || "动态")}</span>
+          ${score}
+          ${x.heat > 1 ? `<span class="tl-heat">${x.heat} 源</span>` : ""}
+          <span class="tl-srcs">${srcs}</span>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function tlDayHTML(day, list) {
+    const p = day.split("-").map(Number);
+    const ok = p.length === 3 && p[0];
+    const wd = ok ? "周" + TL_WD[new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay()] : "";
+    const label = ok ? `${p[0]}年${p[1]}月${p[2]}日` : day;
+    return `<section class="tl-day" data-day="${esc(day)}">
+      <div class="tl-dayhead"><b>${esc(label)}</b>${wd ? `<span class="tl-wd">${wd}</span>` : ""}<em class="tl-count">${list.length} 条</em></div>
+      <div class="tl-list">${list.map(tlItemHTML).join("")}</div>
+    </section>`;
+  }
+
+  function appendTlDays() {
+    const body = $("#timelineBody");
+    if (!body) return;
+    const more = $(".tl-more", body);
+    if (more) more.remove();
+    const chunk = tlGroups.slice(tlPages * TL_PAGE, (tlPages + 1) * TL_PAGE);
+    body.insertAdjacentHTML("beforeend", chunk.map(([d, l]) => tlDayHTML(d, l)).join(""));
+    tlPages++;
+    const left = tlGroups.length - tlPages * TL_PAGE;
+    if (left > 0) {
+      body.insertAdjacentHTML("beforeend", `<button class="tl-more" type="button">加载更早的 ${left} 天 ▾</button>`);
+    }
+  }
+
+  function renderTimeline() {
+    const body = $("#timelineBody");
+    if (!body) return;
+    const cnt = $("#tlCount");
+    if (cnt) cnt.textContent = TL_ITEMS.length;
+    const up = $("#tlUpdated");
+    if (up) up.textContent = TL.updated || "—";
+    if (!TL_ITEMS.length) {
+      body.innerHTML = `<p class="tl-empty">时间线数据会在下一次更新后生成，请明天再来看。</p>`;
+      return;
+    }
+    const byDay = new Map();
+    TL_ITEMS.forEach((x) => {
+      const day = (x.t || "").slice(0, 10) || "未知日期";
+      if (!byDay.has(day)) byDay.set(day, []);
+      byDay.get(day).push(x);
+    });
+    tlGroups = Array.from(byDay.entries());
+    tlPages = 0;
+    body.innerHTML = "";
+    appendTlDays();
+  }
+  renderTimeline();
+  const tlBodyEl = $("#timelineBody");
+  if (tlBodyEl) {
+    tlBodyEl.addEventListener("click", (e) => {
+      if (e.target.closest(".tl-more")) appendTlDays();
+    });
+  }
+
   /* ---------- 侧栏 ---------- */
   const maxCat = Math.max(...D.categories.map((c) => c.count));
   const pricePanel = D.prices && D.prices.length
@@ -263,7 +369,9 @@
     <div class="panel">
       <h4>榜单说明</h4>
       <p class="note">
-        <b>热度 = 独立信源报道数</b>：同一事件被多少家不同机构报道，就记多少分；同分时按重要性与时效排序。
+        <b>排序看 AI 评分（满分 100）</b>：对行业的重要程度 45 + 信息量 45 + 信源 10。信源只占小头、本聚合信源本就不多，
+        同一条被多家报道只加少量分；纯标题党、厂商通稿、旧闻重发压在 40 分以下。独立信源数保留在卡片上，仅作同分参考与核对提示。
+        精选头条的折线是近 7 日 AI 评分变化，只有 70 分以上、且历史评分够两天才画。
         本期覆盖 ${srcCount || D.stats[1].n} 个信源：中国电池工业协会、北极星储能网、中国储能网、OFweek 锂电网、电池网、广东电池、电池中国、科学电池网（后 3 个为微信公众号，经微信读书 RSS 聚合）。
         每一条都保留原文链接，可逐条核对。
       </p>
@@ -591,7 +699,7 @@
   tabs.forEach((t) => t.addEventListener("click", () => activate(t.dataset.target)));
   if (location.hash) {
     const target = location.hash.slice(1);
-    if (["picked", "hot", "daily", "mine"].includes(target)) activate(target, false);
+    if (["picked", "hot", "timeline", "daily", "mine"].includes(target)) activate(target, false);
   }
 
   /* ---------- drawer ---------- */
@@ -605,6 +713,7 @@
     if (p) return p;
     const h = (D.hot || []).find((x) => x.id === id || "h" + x.rank === id);
     if (h) return { ...h, id: h.id || "h" + h.rank, kicker: h.category, tags: [h.category] };
+    if (TL_MAP[id]) return tlToItem(TL_MAP[id]);
     const f = favList().find((x) => x.item && x.item.id === id);
     return f ? f.item : null;
   }
@@ -644,7 +753,7 @@
         <div class="d-label">信息来源</div>
         <div class="src-list">${srcLinks}</div>
       </div>
-      <div class="d-foot">内容为公开信息整理，热度为独立信源报道数，仅供行业信息参考。</div>
+      <div class="d-foot">内容为公开信息整理，AI 评分与信源数（独立报道机构数）仅供行业信息参考，不构成投资建议。</div>
     `;
     drawer.hidden = false;
     backdrop.hidden = false;
@@ -692,8 +801,8 @@
       openDrawer(mi.dataset.id);
       return;
     }
-    const t = e.target.closest(".card, .feature, .hot-item");
-    if (t) openDrawer(t.dataset.id);
+    const t = e.target.closest(".card, .feature, .hot-item, .tl-item");
+    if (t && !e.target.closest("a[href]")) openDrawer(t.dataset.id);
   });
   $("#drawerClose").addEventListener("click", closeDrawer);
   backdrop.addEventListener("click", closeDrawer);
@@ -707,15 +816,25 @@
     const q = search.value.trim().toLowerCase();
     const active = $(".section.is-visible");
     if (!active) return;
-    const nodes = $$(".card, .feature, .hot-item, .mine-item", active);
+    const nodes = $$(".card, .feature, .hot-item, .mine-item, .tl-item", active);
     let hits = 0;
     nodes.forEach((n) => {
       const ok = !q || n.textContent.toLowerCase().includes(q);
       n.style.display = ok ? "" : "none";
       if (ok) hits++;
     });
+    if (active.id === "timeline") {
+      $$(".tl-day", active).forEach((g) => {
+        const vis = $$(".tl-item", g).filter((n) => n.style.display !== "none").length;
+        g.style.display = vis ? "" : "none";
+        const em = $(".tl-count", g);
+        if (em) em.textContent = vis + " 条";
+      });
+    }
     const tip = $("#emptyTip");
     if (tip) tip.hidden = !(active.id === "picked" && q && hits === 0);
+    const ttip = $("#tlEmpty");
+    if (ttip) ttip.hidden = !(active.id === "timeline" && q && hits === 0);
   });
 
   /* ---------- theme ---------- */
