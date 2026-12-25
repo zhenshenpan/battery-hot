@@ -1,0 +1,24 @@
+{
+  "feed_title": "电池行业公众号聚合",
+  "feed_description": "广东电池 / 电池中国 / 科学电池网 · 微信读书 RSS",
+  "max_items": 30,
+  "max_items_all": 60,
+  "enrich_from_article": true,
+  "fetch_digest": false,
+  "digest_len": 200,
+  "reader_hash": "",
+  "feeds": [
+    {
+      "name": "广东电池",
+      "bookId": "MP_WXS_3275498914"
+    },
+    {
+      "name": "电池中国",
+      "bookId": "MP_WXS_3073649231"
+    },
+    {
+      "name": "科学电池网",
+      "bookId": "MP_WXS_3860597691"
+    }
+  ]
+}
