@@ -48,6 +48,15 @@ jobs:
       - name: 导出原生 App 数据
         run: python -u scripts/export_app.py
 
+      - name: 校验生成的数据无冲突标记
+        run: |
+          if grep -rl "<<<<<<<" data >/dev/null 2>&1; then
+            echo "::error::数据文件中发现冲突标记，拒绝发布"
+            grep -rl "<<<<<<<" data || true
+            exit 1
+          fi
+          echo "数据检查通过"
+
       - name: 取回安装包，放到站点同域名下
         run: |
           mkdir -p apk
@@ -64,18 +73,25 @@ jobs:
           git add data apk
           if git diff --cached --quiet; then
             echo "无变化，跳过提交"
-          else
-            git commit -m "data: 每日更新 $(date -u +%Y-%m-%d)"
-            # 远端可能已被别的一次运行推进，rebase 后重试，最多 4 次
-            ok=0
-            for i in 1 2 3 4; do
-              if git push origin HEAD:main; then ok=1; break; fi
-              git pull --rebase --autostash origin main || true
-              sleep $((i * 3))
-            done
-            if [ "$ok" != "1" ]; then
-              echo "::warning::数据提交未成功，但页面仍会按本次生成结果发布"
+            exit 0
+          fi
+          git commit -m "data: 每日更新 $(date -u +%Y-%m-%d)"
+          # 远端可能已被另一次运行推进：rebase 时数据文件一律以本次生成结果为准（-X theirs），
+          # 绝不把冲突标记提交或发布出去；实在解不开就中止本次发布，站点保留上一份干净数据。
+          ok=0
+          for i in 1 2 3 4; do
+            git fetch origin main
+            if ! git rebase -X theirs origin/main; then
+              git rebase --abort || true
+              echo "::error::rebase 冲突未能自动解决，放弃本次提交"
+              exit 1
             fi
+            if git push origin HEAD:main; then ok=1; break; fi
+            sleep $((i * 3))
+          done
+          if [ "$ok" != "1" ]; then
+            echo "::error::数据提交未成功"
+            exit 1
           fi
 
       - uses: actions/configure-pages@v5
