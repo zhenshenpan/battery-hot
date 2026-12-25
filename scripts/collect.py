@@ -3,8 +3,8 @@
 """
 蓄电池热榜 · 采集管线
 抓取 5 个垂直信源 + 3 个微信公众号（广东电池/电池中国/科学电池网，经微信读书 RSS） ->
-标题聚类去重 -> 独立信源数作为热度 -> 摘要提炼 ->
-DeepSeek 评分 -> 生成 data/news.js、data/daily/*.js（日报/月报/年报）、data/history/*.json
+标题聚类去重 -> 正文摘要提炼 -> DeepSeek 评分（行业重要程度 45 / 信息量 45 / 信源 10）->
+按 AI 评分排序选精选与热点榜 -> 生成 data/news.js、data/timeline.js、data/daily/*.js（日报/月报/年报）、data/history/*.json
 只用标准库：python scripts/collect.py
 """
 
@@ -13,6 +13,7 @@ import os
 import json
 import time
 import datetime
+import hashlib
 import urllib.request
 import gzip
 import html as htmllib
@@ -175,7 +176,9 @@ def src_itdcw():
         return out
     for href, txt in anchors(h):
         t = text_of(txt)
-        if not (14 <= len(t) <= 70) or "/news/" not in href or t.startswith("-->"):
+        if not (14 <= len(t) <= 70) or "/news/" not in href:
+            continue
+        if t.startswith("-->") or t.startswith("--><!--"):
             continue
         m = re.search(r"/(\d{2})(\d{2})\d+(\d{4})\.html", href)
         dt = None
@@ -456,6 +459,7 @@ def save_history(today_str, groups):
         sm = (g.get("digest") or {}).get("summary", "")
         rows.append(dict(title=g["title"], heat=g["heat"], category=g["category"],
                          sources=[s["name"] for s in g["sources"]], summary=sm[:70],
+                         score=(g.get("ai") or {}).get("score"),
                          date=g["date"].strftime("%Y-%m-%d") if g.get("date") else today_str))
     with open(os.path.join(HIST_DIR, today_str + ".json"), "w", encoding="utf-8") as fp:
         json.dump(rows, fp, ensure_ascii=False, indent=1)
@@ -465,6 +469,49 @@ def save_history(today_str, groups):
             os.remove(os.path.join(HIST_DIR, f))
         except Exception:
             pass
+
+
+def save_timeline(groups, today):
+    """累积近 30 天抓到的全部事件，按原文发布时间倒序写 data/timeline.js"""
+    path = os.path.join(DATA_DIR, "timeline.json")
+    existing = {}
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fp:
+                for e in json.load(fp):
+                    if e.get("id"):
+                        existing[e["id"]] = e
+        except Exception:
+            existing = {}
+    for g in groups:
+        key = norm(g["title"])[:44]
+        if not key:
+            continue
+        tid = "t" + hashlib.md5(key.encode("utf-8")).hexdigest()[:8]
+        dt = g.get("date")
+        if dt and (dt.hour or dt.minute):
+            tstr = dt.strftime("%Y-%m-%d %H:%M")
+        elif dt:
+            tstr = dt.strftime("%Y-%m-%d")
+        else:
+            tstr = today.strftime("%Y-%m-%d")
+        ai = g.get("ai") or {}
+        existing[tid] = dict(id=tid, t=tstr, title=g["title"], cat=g["category"],
+                             heat=g["heat"], score=ai.get("score"),
+                             srcs=[[s["name"], s["url"]] for s in g["sources"][:6]])
+    cutoff = (today - datetime.timedelta(days=30)).strftime("%Y-%m-%d")
+    items = [e for e in existing.values() if (e.get("t") or "")[:10] >= cutoff]
+    items.sort(key=lambda e: e.get("t") or "", reverse=True)
+    items = items[:2500]
+    with open(path, "w", encoding="utf-8") as fp:
+        json.dump(items, fp, ensure_ascii=False, separators=(",", ":"))
+    with open(os.path.join(DATA_DIR, "timeline.js"), "w", encoding="utf-8") as fp:
+        fp.write("/* 由 scripts/collect.py 自动生成，请勿手工编辑 */\n")
+        fp.write("window.BATTERY_TIMELINE = {\"updated\": "
+                 + json.dumps(today.strftime("%Y-%m-%d %H:%M"))
+                 + ", \"items\": "
+                 + json.dumps(items, ensure_ascii=False, separators=(",", ":")) + "};\n")
+    print(f"[timeline] items={len(items)}")
 
 
 def _write_daily_js(key, obj):
@@ -626,13 +673,13 @@ def archive_index(today):
     return days[:30] + months + years
 
 
-# ---------------------------------------------------------------- 近 7 天热度
+# ---------------------------------------------------------------- 近 7 天评分走势
 def _hist_by_day():
-    out = {}
+    with_score = {}
     try:
         files = sorted(f for f in os.listdir(HIST_DIR) if f.endswith(".json"))
     except Exception:
-        return out
+        return with_score
     for f in files:
         try:
             with open(os.path.join(HIST_DIR, f), encoding="utf-8") as fp:
@@ -643,32 +690,42 @@ def _hist_by_day():
         for r in rows:
             k = norm(r.get("title", ""))[:40]
             if k:
-                d[k] = max(d.get(k, 0), r.get("heat", 1))
-        out[f[:-5]] = d
-    return out
+                d[k] = dict(h=r.get("heat", 1), s=r.get("score"))
+        with_score[f[:-5]] = d
+    return with_score
 
 
-def trend_series(g, hist, today, days=7):
-    """该事件最近 N 天每天被多少个信源报道；没有出现的日子给 null"""
+def score_series(g, hist, today, days=7):
+    """该事件最近 N 天的 AI 评分；当天用本次得分，历史缺失给 null"""
     key = norm(g["title"])[:40]
     tstr = today.strftime("%Y-%m-%d")
+    cur = (g.get("ai") or {}).get("score")
     pts = []
     for off in range(days - 1, -1, -1):
         day = (today - datetime.timedelta(days=off)).strftime("%Y-%m-%d")
-        h = g["heat"] if day == tstr else hist.get(day, {}).get(key)
-        pts.append(dict(d=day[5:], h=h))
+        if day == tstr:
+            s = cur
+        else:
+            e = hist.get(day, {}).get(key) or {}
+            s = e.get("s")
+        pts.append(dict(d=day[5:], s=s))
     return pts
 
 
 # ---------------------------------------------------------------- AI 评分
 AI_SYS = (
-    "你是储能与电池行业的资深分析师。基于每条信息的标题、摘要、报道信源与品类，给出三项判断：\n"
-    "1) score：0-100 分，衡量信息成色——事实密度（有没有具体数字、时间、主体）、影响面、可核对性；"
+    "你是储能与电池行业的资深分析师。给每条信息打 0-100 分，权重如下：\n"
+    "- 对行业的重要程度（45 分）：是否影响供需、价格、技术路线、政策或竞争格局，波及面多大；\n"
+    "- 信息量（45 分）：是否有具体数字（规模、价格、金额、时间、主体、参数）与可核对的增量事实；\n"
+    "- 信源（10 分）：独立报道信源数量与权威性。本聚合只有 8 个信源，不要因为单一信源就大幅压低，"
+    "信源只占小头，行业重要性与信息量才是主要依据。\n"
     "纯标题党、厂商通稿、营销软文、旧闻重发要显著压低（40 分以下）。\n"
-    "2) importance：一句话说明这条对该领域的重要性，25 字以内，不要复述标题。\n"
-    "3) caveats：0-3 条「这篇需要留个心眼」的地方，例如“疑似厂商通稿”“单一信源未获交叉印证”"
-    "“数据口径未说明”“概念先行、无落地证据”“旧闻重发”“标题放大结论”。没有问题时给空数组。\n"
-    "只输出 JSON 对象：{\"items\":[{\"id\":\"p1\",\"score\":72,\"importance\":\"...\",\"caveats\":[\"...\"]}]}，不要任何解释文字。"
+    "同时输出：\n"
+    "- basis：一句话说明打分依据（35 字内，点出主要加分/扣分项，如「行业影响大+数字齐全，单一信源」）；\n"
+    "- importance：一句话说明这条对该领域的重要性（25 字以内，不要复述标题）；\n"
+    "- caveats：0-3 条「这篇需要留个心眼」的地方，例如「疑似厂商通稿」「单一信源未获交叉印证」"
+    "「数据口径未说明」「概念先行、无落地证据」「旧闻重发」「标题放大结论」。没有问题时给空数组。\n"
+    "只输出 JSON 对象：{\"items\":[{\"id\":\"c0\",\"score\":72,\"basis\":\"...\",\"importance\":\"...\",\"caveats\":[\"...\"]}]}，不要任何解释文字。"
 )
 
 
@@ -682,14 +739,14 @@ def ai_score(entries):
         "messages": [{"role": "system", "content": AI_SYS},
                      {"role": "user", "content": json.dumps(entries, ensure_ascii=False)}],
         "temperature": 0.2,
-        "max_tokens": 1600,
+        "max_tokens": 2800,
         "response_format": {"type": "json_object"},
     }, ensure_ascii=False).encode("utf-8")
     req = urllib.request.Request("https://api.deepseek.com/chat/completions", data=body,
                                  headers={"Content-Type": "application/json",
                                           "Authorization": "Bearer " + key})
     try:
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             resp = json.loads(r.read().decode("utf-8", "ignore"))
         data = json.loads(resp["choices"][0]["message"]["content"])
         items = data.get("items") or data.get("data") or []
@@ -698,6 +755,7 @@ def ai_score(entries):
             if not isinstance(it, dict) or "id" not in it:
                 continue
             out[str(it["id"])] = dict(score=int(it.get("score", 0) or 0),
+                                      basis=str(it.get("basis", "") or ""),
                                       importance=str(it.get("importance", "") or ""),
                                       caveats=[str(c) for c in (it.get("caveats") or [])][:3])
         usage = resp.get("usage") or {}
@@ -779,8 +837,8 @@ def _headline(groups):
 def pick_lead(groups, total, src_count):
     names = "；".join(g["title"] for g in groups[:3])
     return (f"本期从 {src_count} 个垂直信源聚合 {total} 条信息，去重聚类后得到 {len(groups)} 起事件。"
-            f"多源共同报道的前三起是：{names}。"
-            f"热度按独立信源报道数计算，同一件事被越多机构报道，排名越靠前。")
+            f"排序以 AI 评分为主（行业重要程度 45 + 信息量 45 + 信源 10），独立信源数只作参考。"
+            f"AI 评分最高的三起是：{names}。")
 
 
 # ---------------------------------------------------------------- 主流程
@@ -811,25 +869,31 @@ def main():
         return 0
 
     groups = cluster(uniq)
-    today_nd = TODAY.replace(tzinfo=None)
+    today = TODAY.replace(tzinfo=None)
+    today_str = today.strftime("%Y-%m-%d")
+    prev = load_prev(today_str)
+    hist = _hist_by_day()
+
     importance = re.compile(r"宁德时代|亿纬|比亚迪|远景|阳光电源|海博思创|中车|华为|特斯拉|"
                             r"固态|半固态|钠|构网|液流|税收|消费税|实施方案|中标|开标|0\.\d+元/Wh")
 
-    def score(g):
+    def provisional(g):
         kw = 6 if importance.search(g["title"]) else 0
-        days = (today_nd - g["date"]).days if g["date"] else 30
+        days = (today - g["date"]).days if g["date"] else 30
         fresh = 10 if days <= 2 else 6 if days <= 5 else 2 if days <= 10 else 0
         return g["heat"] * 100 + kw + fresh
 
-    groups.sort(key=score, reverse=True)
-    for g in groups[:26]:
+    groups.sort(key=provisional, reverse=True)
+
+    # --- 候选池：热度粗排前 40，先抓正文摘要，再交给 AI 打分 ---
+    pool = groups[:40]
+    for g in pool:
         try:
             g["digest"] = digest(g["url"])
         except Exception:
             g["digest"] = dict(summary="", points=[])
         g["summary"] = g["digest"]["summary"]
         if not g["summary"]:
-            # 微信原文页抓不到正文时，用 RSS 的 description 兜底
             for m in g["members"]:
                 rd = (m.get("rss_desc") or "").strip()
                 if len(rd) >= 12 and rd != m["title"]:
@@ -837,22 +901,27 @@ def main():
                     break
         time.sleep(0.35)
 
-    today = TODAY.replace(tzinfo=None)
-    today_str = today.strftime("%Y-%m-%d")
-    prev = load_prev(today_str)
-    hist = _hist_by_day()
-    for g in groups[:30]:
-        g["trend"] = trend_series(g, hist, today)
+    entries = []
+    for i, g in enumerate(pool):
+        g["_aid"] = "c%d" % i
+        entries.append(dict(id=g["_aid"], title=g["title"], summary=(g.get("summary") or "")[:90],
+                            category=g["category"], heat=g["heat"],
+                            sources=[s["name"] for s in g["sources"]]))
+    scores = ai_score(entries)
+    for g in pool:
+        a = scores.get(g["_aid"])
+        if a:
+            g["ai"] = a
 
-    def trend_of(g):
-        p = prev.get(g["title"])
-        if p is None or g["heat"] > p:
-            return "up"
-        return "down" if g["heat"] < p else "flat"
+    # --- 最终排序：AI 评分优先（信源数只作同分参考） ---
+    ai_scored = [g for g in pool if g.get("ai")]
+    ai_scored.sort(key=lambda g: (-g["ai"]["score"], -g["heat"], -keynum(g["date"])))
+    groups = ai_scored + [g for g in groups if not g.get("ai")]
 
+    # --- 精选（品类均衡）与热点榜 ---
     picked, cat_used = [], {}
     for g in groups:
-        if cat_used.get(g["category"], 0) >= 2 or not g.get("summary"):
+        if cat_used.get(g["category"], 0) >= 2:
             continue
         cat_used[g["category"]] = cat_used.get(g["category"], 0) + 1
         picked.append(g)
@@ -861,47 +930,50 @@ def main():
     if len(picked) < 4:
         picked = groups[:8]
 
-    picked_out = []
-    for i, g in enumerate(picked, 1):
-        picked_out.append(dict(
-            id=f"p{i}", kicker=g["category"], title=g["title"],
-            summary=g["summary"] or "该条仅有标题级信息，正文摘要待补，请点开来源核对原文。",
-            points=(g.get("digest") or {}).get("points", []), heat=str(g["heat"]), time=mmdd(g["date"]),
-            tags=g["tags"], sources=g["sources"], trend=g.get("trend"),
-            why=f"本期由 {g['heat']} 个独立信源报道" + (
-                "，属跨平台高频事件，建议结合多家原文交叉核对。" if g["heat"] >= 2
-                else "，为单一信源首发，引用前请核对原文口径。")))
-
-    hot, src_used, ranked = [], {}, []
+    hot_groups, src_used = [], {}
     for g in groups:
         prim = g["sources"][0]["name"] if g["sources"] else "?"
         if src_used.get(prim, 0) >= 4:
             continue
         src_used[prim] = src_used.get(prim, 0) + 1
-        ranked.append(g)
-        if len(ranked) >= 15:
+        hot_groups.append(g)
+        if len(hot_groups) >= 15:
             break
-    for i, g in enumerate(ranked, 1):
-        hot.append(dict(id=f"h{i}", rank=i, title=g["title"], category=g["category"], heat=g["heat"],
-                        trend=trend_of(g), series=g.get("trend"), time=mmdd(g["date"]),
-                        isNew=(g["title"] not in prev), sources=g["sources"],
-                        summary=g.get("summary") or "",
-                        points=(g.get("digest") or {}).get("points", [])))
 
-    entries = []
-    for p in picked_out:
-        entries.append(dict(id=p["id"], title=p["title"], summary=p["summary"][:90],
-                            category=p["kicker"], sources=[s["name"] for s in p["sources"]]))
-    for h in hot:
-        entries.append(dict(id=h["id"], title=h["title"], summary=(h["summary"] or "")[:90],
-                            category=h["category"], sources=[s["name"] for s in h["sources"]]))
-    scores = ai_score(entries)
-    for p in picked_out + hot:
-        a = scores.get(p["id"])
-        if a:
-            p["score"] = a["score"]
-            p["importance"] = a["importance"]
-            p["caveats"] = a["caveats"]
+    def trend_of(g):
+        p = prev.get(g["title"])
+        if p is None or g["heat"] > p:
+            return "up"
+        return "down" if g["heat"] < p else "flat"
+
+    picked_out = []
+    for i, g in enumerate(picked, 1):
+        ai = g.get("ai") or {}
+        item = dict(
+            id=f"p{i}", kicker=g["category"], title=g["title"],
+            summary=g["summary"] or "该条仅有标题级信息，正文摘要待补，请点开来源核对原文。",
+            points=(g.get("digest") or {}).get("points", []), heat=str(g["heat"]), time=mmdd(g["date"]),
+            tags=g["tags"], sources=g["sources"], trend=trend_of(g),
+            why=f"本期由 {g['heat']} 个独立信源报道" + (
+                "，属跨平台高频事件，建议结合多家原文交叉核对。" if g["heat"] >= 2
+                else "，为单一信源首发，引用前请核对原文口径。"))
+        if ai:
+            item.update(score=ai["score"], basis=ai.get("basis", ""),
+                        importance=ai.get("importance", ""), caveats=ai.get("caveats", []))
+            item["aiSeries"] = score_series(g, hist, today)
+        picked_out.append(item)
+
+    hot = []
+    for i, g in enumerate(hot_groups, 1):
+        ai = g.get("ai") or {}
+        h = dict(id=f"h{i}", rank=i, title=g["title"], category=g["category"], heat=g["heat"],
+                 trend=trend_of(g), time=mmdd(g["date"]), isNew=(g["title"] not in prev),
+                 sources=g["sources"], summary=g.get("summary") or "",
+                 points=(g.get("digest") or {}).get("points", []))
+        if ai:
+            h.update(score=ai["score"], basis=ai.get("basis", ""),
+                     importance=ai.get("importance", ""), caveats=ai.get("caveats", []))
+        hot.append(h)
 
     cat_counts = {}
     for g in groups:
@@ -932,6 +1004,7 @@ def main():
             print("[editorial] 读取失败", e)
 
     save_history(today_str, groups)
+    save_timeline(groups, today)
     save_daily_file(payload, today)
     month = build_period(today.strftime("%Y-%m"), "month",
                          f"{today.year}年{today.month}月月报", "本月")
