@@ -2,7 +2,8 @@
 # -*- coding: utf-8 -*-
 """
 蓄电池热榜 · 采集管线
-抓取 5 个垂直信源 -> 标题聚类去重 -> 独立信源数作为热度 -> 摘要提炼 ->
+抓取 5 个垂直信源 + 3 个微信公众号（广东电池/电池中国/科学电池网，经微信读书 RSS） ->
+标题聚类去重 -> 独立信源数作为热度 -> 摘要提炼 ->
 DeepSeek 评分 -> 生成 data/news.js、data/daily/*.js（日报/月报/年报）、data/history/*.json
 只用标准库：python scripts/collect.py
 """
@@ -190,7 +191,45 @@ def src_itdcw():
     return out
 
 
-SOURCES = [src_chinabattery, src_bjx, src_escn, src_ofweek, src_itdcw]
+def src_weread():
+    """3 个电池公众号：读 weread-rss 生成的本地标准 RSS（data/feeds/<bookId>.xml）。"""
+    import xml.etree.ElementTree as ET
+    feed_dir = os.path.join(DATA_DIR, "feeds")
+    accounts = [
+        ("MP_WXS_3275498914", "广东电池"),
+        ("MP_WXS_3073649231", "电池中国"),
+        ("MP_WXS_3860597691", "科学电池网"),
+    ]
+    out = []
+    for bid, name in accounts:
+        path = os.path.join(feed_dir, bid + ".xml")
+        if not os.path.exists(path):
+            continue
+        try:
+            root = ET.parse(path).getroot()
+        except Exception:
+            continue
+        for it in root.findall("./channel/item"):
+            title = clean(it.findtext("title") or "")
+            url = (it.findtext("link") or "").strip()
+            if not title or not url.startswith("http"):
+                continue
+            pub = (it.findtext("pubDate") or "").strip()
+            dt = None
+            if pub:
+                try:
+                    from email.utils import parsedate_to_datetime
+                    d = parsedate_to_datetime(pub)
+                    dt = d.replace(tzinfo=None) if d.tzinfo is None else d.astimezone(
+                        datetime.timezone(datetime.timedelta(hours=8))).replace(tzinfo=None)
+                except Exception:
+                    dt = None
+            out.append(dict(title=title, url=url, source=name, date=dt, region="国内",
+                            rss_desc=clean(it.findtext("description") or "")))
+    return out
+
+
+SOURCES = [src_chinabattery, src_bjx, src_escn, src_ofweek, src_itdcw, src_weread]
 
 # ---------------------------------------------------------------- 聚类
 STOP = re.compile(r"[，。！？、；：“”‘’（）()《》【】\-\—\·:：\"'%\s]")
@@ -290,8 +329,8 @@ def _clean_sent(s):
     s = CLEAN_LEAD.sub("", s)
     s = CLEAN_PREFIX.sub("", s)
     s = CLEAN_TAIL.sub("", s)
-    s = re.sub(r"^(?:北极星储能网|中国储能网|电池网|OFweek\s*锂电网|锂电网|中国电池工业协会)"
-               r"\s*(?:讯|消息|报道|电|新闻)", "", s)
+    s = re.sub(r"^(?:北极星储能网|中国储能网|电池网|OFweek\s*锂电网|锂电网|中国电池工业协会|"
+               r"广东电池|电池中国|科学电池网)\s*(?:讯|消息|报道|电|新闻)?", "", s)
     return s.strip(" ，、·:：-")
 
 
@@ -789,6 +828,13 @@ def main():
         except Exception:
             g["digest"] = dict(summary="", points=[])
         g["summary"] = g["digest"]["summary"]
+        if not g["summary"]:
+            # 微信原文页抓不到正文时，用 RSS 的 description 兜底
+            for m in g["members"]:
+                rd = (m.get("rss_desc") or "").strip()
+                if len(rd) >= 12 and rd != m["title"]:
+                    g["summary"] = rd[:120]
+                    break
         time.sleep(0.35)
 
     today = TODAY.replace(tzinfo=None)
