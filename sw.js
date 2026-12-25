@@ -1,6 +1,6 @@
 /* 蓄电池热榜 · Service Worker
    静态资源 cache-first；data/ 下的内容 network-first，保证每天更新不被旧缓存挡住 */
-const CACHE = "battery-hot-v7";
+const CACHE = "battery-hot-v8";
 const SHELL = [
   "./",
   "./index.html",
