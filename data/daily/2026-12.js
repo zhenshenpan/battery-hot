@@ -6,7 +6,7 @@ window.BATTERY_DAILY["2026-12"] = {
  "dateCN": "2026年12月月报",
  "weekday": "",
  "issue": "已归档",
- "updatedAt": "2026-12-25 23:21",
+ "updatedAt": "2026-12-25 23:49",
  "stats": [
   {
    "n": "23",
