@@ -85,6 +85,71 @@ def keynum(d):
     return int(d.strftime("%Y%m%d")) if d else 0
 
 
+# ------------------------------------------------- 从文章页补抓真实发布时间
+DATE_RE = re.compile(
+    r"(20\d{2})\s*[-/年.]\s*(\d{1,2})\s*[-/月.]\s*(\d{1,2})\s*日?"
+    r"(?:\s*(\d{1,2}):(\d{2}))?")
+
+
+def parse_date_text(s):
+    """从一段文字里解析出日期（可选到分钟）；不合理或晚于明天的丢弃。"""
+    m = DATE_RE.search(s or "")
+    if not m:
+        return None
+    try:
+        y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        hh, mi = int(m.group(4) or 0), int(m.group(5) or 0)
+        dt = datetime.datetime(y, mo, d, hh, mi)
+    except Exception:
+        return None
+    if not (2018 <= y <= TODAY.year + 1):
+        return None
+    if dt > TODAY.replace(tzinfo=None) + datetime.timedelta(days=2):
+        return None
+    return dt
+
+
+def page_date(h):
+    """从文章页 HTML 里取发布时间。"""
+    for pat in (r'<meta[^>]+(?:article:published_time|publishdate|pubdate)[^>]+content=["\']([^"\']+)',
+                r'"datePublished"\s*:\s*"([^"]+)"',
+                r'发布时间\s*[:：]\s*([^<]{4,24})'):
+        m = re.search(pat, h, re.I)
+        if m:
+            d = parse_date_text(m.group(1))
+            if d:
+                return d
+    for key, span in (("article-time", 420), ('class="time', 160), ("class='time", 160)):
+        i = h.find(key)
+        if i >= 0:
+            d = parse_date_text(h[i:i + span])
+            if d:
+                return d
+    return None
+
+
+def resolve_dates(items):
+    """给列表页拿不到发布时间的条目（中国储能网 / OFweek / 电池网）逐篇抓文章页取准确时间。
+    抓不到就保持 None —— 时间线不收录没有准确发布时间的条目，避免张冠李戴。"""
+    need = [x for x in items if not x.get("date")]
+    if not need:
+        return 0
+    from concurrent.futures import ThreadPoolExecutor
+
+    def _one(it):
+        try:
+            h = fetch(it["url"], timeout=12)
+        except Exception:
+            return
+        d = page_date(h)
+        if d:
+            it["date"] = d
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        list(ex.map(_one, need))
+    return sum(1 for x in need if x.get("date"))
+
+
 # ---------------------------------------------------------------- 信源适配
 def src_chinabattery():
     base = "http://www.chinabattery.org"
@@ -145,7 +210,7 @@ def src_escn():
         if not (12 <= len(t) <= 70):
             continue
         out.append(dict(title=t, url=abs_url(base, href), source="中国储能网",
-                        date=TODAY.replace(tzinfo=None), region="国内"))
+                        date=None, region="国内"))
     return out
 
 
@@ -160,10 +225,9 @@ def src_ofweek():
         t = text_of(txt)
         if not (12 <= len(t) <= 70) or "ART-" not in href:
             continue
-        m = re.search(r"/(\d{4})-(\d{2})/", href)
-        dt = datetime.datetime(int(m.group(1)), int(m.group(2)), 15) if m else None
+        # 发布时间统一由 resolve_dates 从文章页抓，URL 里只有年月，不够准
         out.append(dict(title=t, url=abs_url(base, href), source="OFweek 锂电网",
-                        date=dt, region="国内"))
+                        date=None, region="国内"))
     return out
 
 
@@ -180,17 +244,13 @@ def src_itdcw():
             continue
         if t.startswith("-->") or t.startswith("--><!--"):
             continue
-        m = re.search(r"/(\d{2})(\d{2})\d+(\d{4})\.html", href)
-        dt = None
-        if m:
-            try:
-                dt = datetime.datetime(int(m.group(3)), int(m.group(1)), int(m.group(2)))
-            except Exception:
-                dt = None
-        if dt and abs((TODAY.replace(tzinfo=None) - dt).days) > 120:
+        # 首页混着往年的旧稿（URL 末尾四位是年份），直接丢掉
+        ym = re.search(r"(\d{4})\.html", href)
+        if ym and int(ym.group(1)) < TODAY.year - 1:
             continue
+        # URL 里的日期被打乱过，发布时间交给 resolve_dates 从文章页抓
         out.append(dict(title=t, url=href if href.startswith("http") else abs_url(base, href),
-                        source="电池网", date=dt, region="国内"))
+                        source="电池网", date=None, region="国内"))
     return out
 
 
@@ -489,12 +549,13 @@ def save_timeline(groups, today):
             continue
         tid = "t" + hashlib.md5(key.encode("utf-8")).hexdigest()[:8]
         dt = g.get("date")
-        if dt and (dt.hour or dt.minute):
+        if not dt:
+            # 没有准确发布时间的条目不进时间线
+            continue
+        if dt.hour or dt.minute:
             tstr = dt.strftime("%Y-%m-%d %H:%M")
-        elif dt:
-            tstr = dt.strftime("%Y-%m-%d")
         else:
-            tstr = today.strftime("%Y-%m-%d")
+            tstr = dt.strftime("%Y-%m-%d")
         ai = g.get("ai") or {}
         existing[tid] = dict(id=tid, t=tstr, title=g["title"], cat=g["category"],
                              heat=g["heat"], score=ai.get("score"),
@@ -863,7 +924,10 @@ def main():
         if k not in seen:
             seen.add(k)
             uniq.append(it)
-    print(f"raw={len(items)} uniq={len(uniq)} sources={len(ok_sources)}")
+    # 中国储能网 / OFweek / 电池网的列表页没有可靠日期，逐篇抓文章页补真实发布时间
+    got_dates = resolve_dates(uniq)
+    print(f"raw={len(items)} uniq={len(uniq)} sources={len(ok_sources)} "
+          f"dates_resolved={got_dates} dated={sum(1 for x in uniq if x.get('date'))}/{len(uniq)}")
     if len(uniq) < 8:
         print("抓取数量不足，保留上一版数据，未覆盖 news.js")
         return 0
