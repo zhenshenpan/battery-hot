@@ -2,8 +2,8 @@ name: WeRead RSS (0元公众号聚合)
 
 on:
   schedule:
-    # 北京时间 07:30 (= UTC 23:30)，跑在 battery-hot 每日 08:00 采集之前
-    - cron: "30 23 * * *"
+    # 北京时间 17:00 (= UTC 09:00)，跑在 battery-hot 每日 18:00 采集之前
+    - cron: "0 9 * * *"
   workflow_dispatch:
 
 permissions:

@@ -2,8 +2,8 @@ name: 每日更新并发布
 
 on:
   schedule:
-    # 每天 08:00（北京时间 UTC+8）自动采集
-    - cron: "0 0 * * *"
+    # 每天 18:00（北京时间 UTC+8）自动采集
+    - cron: "0 10 * * *"
   # 代码有改动时立即跑一次，省去手动触发
   push:
     branches: ["main"]
@@ -51,7 +51,7 @@ jobs:
       - name: 校验生成的数据无冲突标记
         run: |
           if grep -rl "<<<<<<<" data >/dev/null 2>&1; then
-            echo "::error::数据文件中发现冲突标记，拒绝发布"
+            echo "::error::数据文件中发现冲突标记，拒绍发布"
             grep -rl "<<<<<<<" data || true
             exit 1
           fi
@@ -77,7 +77,7 @@ jobs:
           fi
           git commit -m "data: 每日更新 $(date -u +%Y-%m-%d)"
           # 远端可能已被另一次运行推进：rebase 时数据文件一律以本次生成结果为准（-X theirs），
-          # 绝不把冲突标记提交或发布出去；实在解不开就中止本次发布，站点保留上一份干净数据。
+          # 继不把冲突标记提交或发布出去；实在解不开就中止本次发布，站点保留上一份干净数据。
           ok=0
           for i in 1 2 3 4; do
             git fetch origin main
